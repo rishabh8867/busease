@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BusEase test payment</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
+    label { display: block; margin-top: 1rem; font-weight: 600; }
+    textarea, input { width: 100%; box-sizing: border-box; padding: .5rem; font-family: monospace; }
+    button { margin-top: 1rem; padding: .6rem 1.2rem; font-size: 1rem; cursor: pointer; }
+    pre { background: #f4f4f4; padding: 1rem; white-space: pre-wrap; word-break: break-all; }
+    .note { color: #555; font-size: .9rem; }
+  </style>
+</head>
+<body>
+  <h1>BusEase test payment</h1>
+  <p class="note">Developer page only. Steps: log in via Postman, hold a seat, then paste your JWT and the bookingId here.</p>
+
+  <label for="token">JWT token (from /api/auth/login)</label>
+  <textarea id="token" rows="4"></textarea>
+
+  <label for="bookingId">bookingId (from /api/bookings/hold)</label>
+  <input id="bookingId" type="number" min="1">
+
+  <label style="font-weight:400; margin-top:1rem;">
+    <input type="checkbox" id="skipVerify" style="width:auto;">
+    Simulate "user closed the tab": skip /verify so ONLY the webhook can confirm the booking
+  </label>
+
+  <button id="payBtn">Pay now</button>
+  <button id="statusBtn" type="button">Check booking status</button>
+
+  <h3>Log</h3>
+  <pre id="log">Waiting...</pre>
+
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+  <script>
+    const logEl = document.getElementById('log');
+    function log(text) { logEl.textContent += '\n' + text; }
+
+    async function callApi(url, token, body) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+        body: JSON.stringify(body)
+      });
+      let data = null;
+      try { data = await res.json(); } catch (e) { /* empty body */ }
+      return { ok: res.ok, status: res.status, data };
+    }
+
+    document.getElementById('payBtn').addEventListener('click', async () => {
+      const token = document.getElementById('token').value.trim();
+      const bookingId = Number(document.getElementById('bookingId').value);
+      if (!token || !bookingId) { log('Paste the token and the bookingId first.'); return; }
+
+      logEl.textContent = 'Creating Razorpay order on the server...';
+      const order = await callApi('/api/payments/create-order', token, { bookingId });
+      if (!order.ok) { log('create-order failed (' + order.status + '): ' + JSON.stringify(order.data)); return; }
+      log('Order created: ' + order.data.orderId + '. Seat hold has ' + order.data.holdSecondsRemaining + 's left.');
+
+      const rzp = new Razorpay({
+        key: order.data.keyId,
+        amount: order.data.amountInPaise,
+        currency: order.data.currency,
+        name: 'BusEase',
+        description: 'Bus ticket',
+        order_id: order.data.orderId,
+        // Runs in the browser after a successful payment. We never trust this alone:
+        // the server re-checks the signature before confirming anything.
+        handler: async function (response) {
+          if (document.getElementById('skipVerify').checked) {
+            log('Payment finished. /verify SKIPPED on purpose (simulating a closed tab).\nWait a few seconds, then press "Check booking status". Only the webhook can confirm it now.');
+            return;
+          }
+          log('Payment finished in the browser. Asking the server to verify...');
+          const result = await callApi('/api/payments/verify', token, {
+            orderId: response.razorpay_order_id,
+            paymentId: response.razorpay_payment_id,
+            signature: response.razorpay_signature
+          });
+          log('verify -> HTTP ' + result.status + '\n' + JSON.stringify(result.data, null, 2));
+        }
+      });
+      rzp.on('payment.failed', function (resp) {
+        log('Payment attempt failed: ' + resp.error.description + '\nYou can try again; the booking is still PENDING.');
+      });
+      rzp.open();
+    });
+
+    document.getElementById('statusBtn').addEventListener('click', async () => {
+      const token = document.getElementById('token').value.trim();
+      const bookingId = Number(document.getElementById('bookingId').value);
+      if (!token || !bookingId) { log('Paste the token and the bookingId first.'); return; }
+      const res = await fetch('/api/bookings/my', { headers: { 'Authorization': 'Bearer ' + token } });
+      if (!res.ok) { log('status check failed: HTTP ' + res.status); return; }
+      const mine = (await res.json()).find(b => b.bookingId === bookingId);
+      log('Booking ' + bookingId + ' status: ' + (mine ? mine.status : 'not found'));
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+# Things that must NOT be sent to Docker when building the image
+target
+.git
+.idea
+*.iml
+.env
+.env.*
+docker-compose*.yml
+Dockerfile
+*.md

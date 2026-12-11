@@ -1,0 +1,90 @@
+# BusEase: the whole system in one file.
+#   docker compose up -d postgres redis kafka   -> only the 3 helpers (run the app from IntelliJ)
+#   docker compose up --build -d                -> helpers + the app itself, all in Docker
+name: busease
+
+services:
+
+  postgres:
+    image: postgres:16
+    container_name: busease-postgres
+    environment:
+      POSTGRES_DB: busease
+      POSTGRES_USER: busease
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-busease123}
+    ports:
+      - "5432:5432"
+    volumes:
+      - busease_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U busease -d busease"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    container_name: busease-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  kafka:
+    image: apache/kafka:3.7.0
+    container_name: busease-kafka
+    ports:
+      - "9092:9092"          # for programs running on YOUR laptop (IntelliJ)
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # Three "doors": CONTROLLER (Kafka's own brain), INTERNAL (other containers), EXTERNAL (your laptop)
+      KAFKA_LISTENERS: CONTROLLER://:9093,INTERNAL://:19092,EXTERNAL://:9092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      # Single broker, so every internal topic can only have 1 copy
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  app:
+    build: .
+    container_name: busease-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      # Inside Docker, "localhost" means "this container itself", so we use the SERVICE NAMES.
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/busease
+      SPRING_DATASOURCE_USERNAME: busease
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:-busease123}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      # Secrets come from your .env file, never from the image.
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is missing in .env}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:?RAZORPAY_KEY_ID is missing in .env}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:?RAZORPAY_KEY_SECRET is missing in .env}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-busease_webhook_secret_123}
+    restart: unless-stopped
+
+volumes:
+  busease_pg_data:

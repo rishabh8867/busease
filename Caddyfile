@@ -1,0 +1,6 @@
+# {$APP_DOMAIN} is filled from the .env file, e.g. 13-233-1-2.sslip.io
+# Caddy sees a domain name, gets a free HTTPS certificate for it, renews it,
+# and sends every request on to the app container.
+{$APP_DOMAIN} {
+    reverse_proxy app:8080
+}

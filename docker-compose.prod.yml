@@ -1,0 +1,123 @@
+# BusEase PRODUCTION compose (runs on the cloud server).
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Differences from the laptop file (docker-compose.yml):
+#   * ONLY Caddy publishes ports (80 and 443). Postgres, Redis, Kafka and the app are NOT reachable from the internet.
+#   * Caddy gets and renews the HTTPS certificate by itself.
+#   * Memory limits and log-size limits, because the server is small.
+#   * No default passwords: if .env is missing a value, compose refuses to start.
+name: busease
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+
+  caddy:
+    image: caddy:2
+    container_name: busease-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"      # needed to prove to Let's Encrypt that the domain is yours
+      - "443:443"    # HTTPS
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?APP_DOMAIN is missing in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data          # keeps the certificates, so restarts don't ask for new ones
+      - caddy_config:/config
+    depends_on:
+      - app
+    logging: *logging
+
+  app:
+    build: .
+    container_name: busease-app
+    restart: unless-stopped
+    mem_limit: 640m
+    expose:
+      - "8080"                    # visible to Caddy inside Docker, NOT to the internet
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/busease
+      SPRING_DATASOURCE_USERNAME: busease
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is missing in .env}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      SPRING_JPA_SHOW_SQL: "false"   # the SQL printing was for learning; it floods the logs on a server
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is missing in .env}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:?RAZORPAY_KEY_ID is missing in .env}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:?RAZORPAY_KEY_SECRET is missing in .env}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:?RAZORPAY_WEBHOOK_SECRET is missing in .env}
+    logging: *logging
+
+  postgres:
+    image: postgres:16
+    container_name: busease-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: busease
+      POSTGRES_USER: busease
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is missing in .env}
+    volumes:
+      - busease_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U busease -d busease"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    container_name: busease-redis
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    logging: *logging
+
+  kafka:
+    image: apache/kafka:3.7.0
+    container_name: busease-kafka
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # Only two doors now: CONTROLLER (Kafka's own brain) and INTERNAL (the app container).
+      KAFKA_LISTENERS: CONTROLLER://:9093,INTERNAL://:19092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Kafka defaults to a 1 GB heap, which is too big for a small server.
+      KAFKA_HEAP_OPTS: "-Xmx256m -Xms256m"
+    mem_limit: 640m
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+    logging: *logging
+
+volumes:
+  busease_pg_data:
+  caddy_data:
+  caddy_config:
